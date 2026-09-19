@@ -1,0 +1,20 @@
+[Unit]
+Description=Zen Control (NitroSense replica) - cooling governor daemon
+Documentation=file:/opt/zen-control/docs/README.md
+After=sysinit.target local-fs.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/zenhd.py --foreground
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=3
+Group=zencontrol
+UMask=0007
+RuntimeDirectory=zencontrol
+RuntimeDirectoryMode=0770
+PIDFile=/run/zencontrol/zenhd.pid
+StandardOutput=journal
+StandardError=journal
+SuccessExitStatus=SIGTERM SIGINT
+[Install]
+WantedBy=multi-user.target

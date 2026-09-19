@@ -1,0 +1,39 @@
+# Zen Control cooling curves -- per-profile temp(C) -> duty(0-100) knot points.
+# Thermal model derived in Phase-1 RE (RE_REPORT.md): duty is the max of the CPU(temp)
+# and GPU(temp) curves for the active profile. Lighter profiles flatten/raise the curve
+# (slower fans, higher temps); stronger profiles lower it (quieter under load).
+# Duty maps to the kernel actuator: platform_profile selected by a duty ladder
+# (>=85 performance, >=65 balanced-performance, >=40 balanced, >=20 quiet, else low-power)
+# plus watchdog forcing performance >= ceiling. Auto-restore: balanced on daemon exit.
+# Tune here; `zenhd --reload` re-reads this file without restart.
+curves:
+  low-power:
+    cpu: [[45, 0], [60, 15], [75, 40], [88, 70], [98, 100]]
+    gpu: [[45, 5], [60, 20], [75, 45], [88, 75], [98, 100]]
+  quiet:
+    cpu: [[45, 5], [60, 20], [75, 45], [85, 70], [95, 100]]
+    gpu: [[45, 10], [60, 30], [75, 55], [85, 80], [95, 100]]
+  balanced:
+    cpu: [[45, 15], [58, 40], [70, 65], [82, 85], [92, 100]]
+    gpu: [[45, 20], [58, 45], [70, 70], [82, 90], [92, 100]]
+  balanced-performance:
+    cpu: [[42, 25], [55, 55], [66, 80], [78, 95], [90, 100]]
+    gpu: [[42, 30], [55, 60], [66, 85], [78, 98], [90, 100]]
+  performance:
+    cpu: [[40, 40], [52, 70], [64, 90], [76, 100]]
+    gpu: [[40, 45], [52, 75], [64, 95], [76, 100]]
+watchdog:
+  cpu_ceiling: 96
+  gpu_ceiling: 92
+  soak_cycles: 12
+  force_profile: performance
+rate_limit:
+  max_change_pct: 15
+  window_s: 4
+hysteresis:
+  cpu: 1.5
+  gpu: 1.5
+poll:
+  temp: 2
+  actuate: 4
+restore_profile: balanced

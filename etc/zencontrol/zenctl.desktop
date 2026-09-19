@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Zen Control
+Comment=Fan control tray application
+Exec=/usr/bin/python3 /usr/local/bin/zenctl.py
+Terminal=false
+X-GNOME-Autostart-enabled=true
+Categories=Utility;System;
