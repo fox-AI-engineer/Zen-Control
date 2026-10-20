@@ -11,7 +11,7 @@ The current target machine is:
 
 ## Features
 
-- Auto, Balanced, and Max fan modes
+- Auto, Quiet, and Max fan modes
 - CPU/GPU temperatures and CPU/GPU fan RPM gauges
 - Temperature-based fan curves
 - Acer WMI/hwmon PWM control for both fans
@@ -115,4 +115,28 @@ bash -n install.sh uninstall.sh tools/*.sh
 systemd-analyze verify etc/systemd/system/zenhd.service
 ```
 
-The project does not yet include an automated test suite. Hardware behavior must be validated on the target laptop.
+Quiet uses a gentler temperature curve with a 20% minimum command, slow downward
+adjustments, and immediate increases as components get hotter. It reaches full
+cooling at 90°C CPU or 85°C GPU; the thermal watchdog always takes priority.
+Actual noise and minimum stable fan speed depend on the laptop firmware.
+
+Gauge colors follow measured RPM relative to the displayed 6,000 RPM reference:
+green below 40%, amber from 40% to below 70%, and red at 70% or higher. This is a
+speed indicator, not a temperature alarm or a direct PWM reading.
+
+Run the hardware-isolated thermal decision tests with:
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+Hardware behavior must also be validated on the target laptop.
+
+To preview the compact matte-black dashboard and tray menu with sample readings (without
+contacting the fan daemon):
+
+```bash
+QT_QPA_PLATFORM=offscreen python3 tools/preview_ui.py /tmp/zen-ui.png
+```
+
+The renderer saves the dashboard and a matching `zen-ui-menu.png` preview.

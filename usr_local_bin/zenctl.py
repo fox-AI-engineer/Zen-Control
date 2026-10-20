@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
-# zenctl.py - Zen Control tray + window (NitroSense-style). Fan: Auto / Balanced / Max + speedometer.
+# zenctl.py - Zen Control tray + window (NitroSense-style). Fan: Auto / Quiet / Max + speedometer.
 import json, os, socket, sys, math
 from pathlib import Path
-from PyQt5.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, pyqtProperty
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QFont, QBrush, QLinearGradient, QRadialGradient
+from PyQt5.QtCore import Qt, QRectF, QTimer, pyqtProperty
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QFont, QBrush, QLinearGradient
 from PyQt5.QtWidgets import (QAction, QActionGroup, QApplication, QLabel, QMenu,
                              QPushButton, QHBoxLayout, QSizePolicy, QSystemTrayIcon,
-                             QVBoxLayout, QWidget, QGraphicsDropShadowEffect)
+                             QVBoxLayout, QWidget)
 
 SOCK = "/run/zencontrol/zen.sock"
 MAXF = "/run/zencontrol/maxfan.flag"
-BALANCEDF = "/run/zencontrol/balancedfan.flag"
+QUIETF = "/run/zencontrol/quietfan.flag"
 STATE = "/run/zencontrol/state.json"
 
-FAN_COLORS = {"auto": "#8be08a", "balanced": "#ffd27a", "max": "#ff2d2d", "off": "#999999"}
-MODE_COLORS = {"auto": "#8be08a", "balanced": "#ffd27a", "max": "#ff2d2d"}
+FAN_COLORS = {"auto": "#a4c6bd", "quiet": "#a6b4c5", "max": "#dc8c8c", "off": "#73869c"}
+MODE_COLORS = FAN_COLORS
+MENU_STYLE = """
+    QMenu { background:#111111; color:#dedede; border:1px solid #383838;
+            padding:8px; font-family:'DejaVu Sans'; font-size:10pt; }
+    QMenu::item { padding:10px 30px; border-radius:4px; }
+    QMenu::item:selected { background:#242424; color:#a4c6bd; }
+    QMenu::item:disabled { color:#929292; }
+    QMenu::separator { height:1px; background:#303030; margin:6px 8px; }
+"""
 
-def ipc_max(on):
-    return bool(ipc("max", on=on).get("max") == on)
-
-def ipc_balanced(on):
-    return bool(ipc("balanced", on=on).get("balanced") == on)
+def ipc_mode(mode):
+    return bool(ipc("mode", mode=mode).get("ok"))
 
 def ipc(cmd, **kw):
     try:
@@ -90,6 +95,15 @@ def fans():
             pass
     return out
 
+def speed_color(rpm, max_rpm=6000):
+    """Color shows measured speed, independently of the selected mode."""
+    fraction = max(0, rpm) / max_rpm if max_rpm > 0 else 0
+    if fraction < 0.40:
+        return QColor("#91c7a3")
+    if fraction < 0.70:
+        return QColor("#dbbb78")
+    return QColor("#df8585")
+
 def icon(color, size=64):
     """Render a compact fan mark that remains legible in the system tray."""
     pm = QPixmap(size, size)
@@ -98,9 +112,18 @@ def icon(color, size=64):
     p.setRenderHint(QPainter.Antialiasing)
     s = float(size)
     c = s / 2
-    p.setPen(QPen(QColor("#344257"), max(1, int(s / 32))))
-    p.setBrush(QColor("#101722"))
-    p.drawEllipse(2, 2, int(s - 4), int(s - 4))
+    p.setPen(QPen(QColor(color), max(1, int(s / 32))))
+    p.setBrush(QColor("#101010"))
+    shell = QPainterPath()
+    for i in range(6):
+        angle = math.radians(60 * i - 30)
+        x, y = c + s * .44 * math.cos(angle), c + s * .44 * math.sin(angle)
+        if i == 0:
+            shell.moveTo(x, y)
+        else:
+            shell.lineTo(x, y)
+    shell.closeSubpath()
+    p.drawPath(shell)
 
     blade = QPainterPath()
     blade.moveTo(0, -s * 0.08)
@@ -131,12 +154,8 @@ class Speedometer(QWidget):
         self.max_rpm = max_rpm
         self.value = 0
         self._animated_value = 0
-        self.setMinimumSize(190, 205)
+        self.setMinimumSize(176, 202)
         self.setStyleSheet("background:transparent;")
-
-        self.anim = QPropertyAnimation(self, b"animatedValue", self)
-        self.anim.setDuration(500)
-        self.anim.setEasingCurve(QEasingCurve.OutCubic)
 
     @pyqtProperty(float)
     def animatedValue(self):
@@ -149,10 +168,7 @@ class Speedometer(QWidget):
 
     def setValue(self, rpm):
         self.value = rpm
-        self.anim.stop()
-        self.anim.setStartValue(self._animated_value)
-        self.anim.setEndValue(rpm)
-        self.anim.start()
+        self.animatedValue = rpm
 
     def getPercentage(self):
         if self.max_rpm > 0:
@@ -160,116 +176,45 @@ class Speedometer(QWidget):
         return 0
 
     def paintEvent(self, e):
+        """Separate ring, numeric readout, unit and footer into fixed bands."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w = self.width()
-        h = self.height()
-        cx, cy = w // 2, h // 2 - 5
-        r = min(cx, cy) - 12
+        w, h = self.width(), self.height()
+        accent = speed_color(self.value, self.max_rpm)
+        p.setBrush(QColor("#141414"))
+        p.setPen(QPen(QColor("#303030"), 1))
+        p.drawRoundedRect(1, 1, w - 2, h - 2, 8, 8)
+        p.setPen(accent)
+        p.setFont(QFont("DejaVu Sans", 9, QFont.DemiBold))
+        p.drawText(16, 12, w - 32, 22, Qt.AlignLeft | Qt.AlignVCenter, self.label)
 
-        # Background arc (track)
-        track_rect = (cx - r, cy - r, 2 * r, 2 * r)
-        p.setPen(QPen(QColor("#1e2430"), 14, Qt.SolidLine, Qt.FlatCap))
-        p.drawArc(*track_rect, 30 * 16, 240 * 16)
-
-        # Value arc with gradient
-        if self.max_rpm > 0:
-            pct = min(self._animated_value / self.max_rpm, 1.0)
-        else:
-            pct = 0
-        angle = int(240 * pct)
-
-        if pct > 0:
-            # Color based on percentage
-            if pct < 0.4:
-                start_color, end_color = QColor("#8be08a"), QColor("#5cc96a")
-            elif pct < 0.7:
-                start_color, end_color = QColor("#ffd27a"), QColor("#e6b800")
-            else:
-                start_color, end_color = QColor("#ff2d2d"), QColor("#cc0000")
-
-            gradient = QLinearGradient(cx - r, cy - r, cx + r, cy + r)
-            gradient.setColorAt(0, start_color)
-            gradient.setColorAt(1, end_color)
-
-            pen = QPen(QBrush(gradient), 14, Qt.SolidLine, Qt.FlatCap)
-            p.setPen(pen)
-            p.drawArc(*track_rect, 30 * 16, angle * 16)
-
-        # Tick marks
-        p.setPen(QPen(QColor("#3a4354"), 1, Qt.SolidLine))
-        for i in range(13):
-            tick_angle = 30 + i * 20
-            rad = math.radians(tick_angle)
-            inner_r = r - 8
-            outer_r = r + 2
-            x1 = cx + int(inner_r * math.cos(rad))
-            y1 = cy - int(inner_r * math.sin(rad))
-            x2 = cx + int(outer_r * math.cos(rad))
-            y2 = cy - int(outer_r * math.sin(rad))
-            p.drawLine(x1, y1, x2, y2)
-
-        # Major tick marks (every 30 degrees)
-        p.setPen(QPen(QColor("#5a6a80"), 2, Qt.SolidLine))
-        for i in range(9):
-            tick_angle = 30 + i * 30
-            rad = math.radians(tick_angle)
-            inner_r = r - 14
-            outer_r = r + 2
-            x1 = cx + int(inner_r * math.cos(rad))
-            y1 = cy - int(inner_r * math.sin(rad))
-            x2 = cx + int(outer_r * math.cos(rad))
-            y2 = cy - int(outer_r * math.sin(rad))
-            p.drawLine(x1, y1, x2, y2)
-
-        # Needle
-        needle_angle = 30 + angle
-        rad = math.radians(needle_angle)
-        needle_len = r - 18
-        nx = cx + int(needle_len * math.cos(rad))
-        ny = cy - int(needle_len * math.sin(rad))
-
-        # Needle shadow
-        p.setPen(QPen(QColor("#000000"), 4, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(cx + 1, cy + 1, nx + 1, ny + 1)
-
-        # Needle body
-        p.setPen(QPen(QColor("#ff3333"), 3, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(cx, cy, nx, ny)
-
-        # Needle center hub
-        hub_gradient = QRadialGradient(cx, cy, 10)
-        hub_gradient.setColorAt(0, QColor("#ff6666"))
-        hub_gradient.setColorAt(1, QColor("#cc0000"))
-        p.setBrush(QBrush(hub_gradient))
-        p.setPen(QPen(QColor("#444444"), 1))
-        p.drawEllipse(cx - 8, cy - 8, 16, 16)
-
-        # Center dot
-        p.setBrush(QColor("#ff9999"))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(cx - 3, cy - 3, 6, 6)
-
-        # Labels
-        p.setPen(QColor("#a0b0cc"))
-        p.setFont(QFont("Segoe UI", 9, QFont.Medium))
-        p.drawText(0, h - 35, w, 30, Qt.AlignHCenter, self.label)
-
-        # RPM value
-        p.setFont(QFont("Segoe UI", 16, QFont.Bold))
-        p.setPen(QColor("#e8eef8"))
-        p.drawText(0, cy - 35, w, 50, Qt.AlignHCenter, f"{int(self._animated_value):,}")
-
-        p.setFont(QFont("Segoe UI", 9, QFont.Normal))
-        p.setPen(QColor("#6a7a90"))
-        p.drawText(0, cy - 5, w, 30, Qt.AlignHCenter, "RPM")
-
-        # Percentage
-        pct = self.getPercentage()
-        pct_color = QColor("#8be08a") if pct < 50 else (QColor("#ffd27a") if pct < 80 else QColor("#ff2d2d"))
-        p.setFont(QFont("Segoe UI", 13, QFont.Bold))
-        p.setPen(pct_color)
-        p.drawText(0, cy + 28, w, 30, Qt.AlignHCenter, f"{pct}%")
+        diameter = min(w - 36, h - 96)
+        cx, cy = w / 2, 44 + diameter / 2
+        ring = QRectF(cx - diameter / 2, cy - diameter / 2, diameter, diameter)
+        pct = max(0.0, min(self._animated_value / self.max_rpm, 1.0)) if self.max_rpm else 0
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor("#292929"), 4, Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(ring, 225 * 16, -270 * 16)
+        if pct:
+            p.setPen(QPen(accent, 4, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(ring, 225 * 16, -round(270 * pct * 16))
+        # No needle or hub occupies the number/unit area.
+        value_font = QFont("DejaVu Sans Mono", 22, QFont.Bold)
+        value_font.setPixelSize(min(30, int(diameter * .22)))
+        p.setFont(value_font)
+        p.setPen(accent)
+        p.drawText(QRectF(12, cy - 24, w - 24, 36), Qt.AlignCenter,
+                   f"{int(self._animated_value):,}")
+        p.setFont(QFont("DejaVu Sans", 8))
+        p.setPen(QColor("#929292"))
+        p.drawText(QRectF(12, cy + 16, w - 24, 19), Qt.AlignCenter, "RPM")
+        p.setPen(QPen(QColor("#303030"), 1))
+        p.drawLine(16, h - 40, w - 16, h - 40)
+        p.setFont(QFont("DejaVu Sans Mono", 8))
+        p.setPen(accent)
+        p.drawText(16, h - 33, w - 32, 25, Qt.AlignCenter,
+                   f"{round(pct * 100):02d}% OF {self.max_rpm:,} RPM")
+        p.end()
 
 class TempCard(QWidget):
     def __init__(self, title, icon_char, color, parent=None):
@@ -278,12 +223,11 @@ class TempCard(QWidget):
         self.icon_char = icon_char
         self.color = color
         self.value = None
-        self.setFixedHeight(104)
+        self.setFixedHeight(92)
         self.setStyleSheet("""
             TempCard {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #1a2230, stop:1 #141b26);
-                border: 1px solid #2a3444;
+                background: #181818;
+                border: 1px solid #303030;
                 border-radius: 12px;
             }
         """)
@@ -299,10 +243,10 @@ class TempCard(QWidget):
 
         # Background
         bg_gradient = QLinearGradient(0, 0, 0, h)
-        bg_gradient.setColorAt(0, QColor("#1e2838"))
-        bg_gradient.setColorAt(1, QColor("#141b26"))
+        bg_gradient.setColorAt(0, QColor("#141414"))
+        bg_gradient.setColorAt(1, QColor("#141414"))
         p.setBrush(QBrush(bg_gradient))
-        p.setPen(QPen(QColor("#2a3444"), 1))
+        p.setPen(QPen(QColor("#303030"), 1))
         p.drawRoundedRect(1, 1, w - 2, h - 2, 11, 11)
 
         # Top accent bar
@@ -319,23 +263,23 @@ class TempCard(QWidget):
         p.drawEllipse(12, 14, 10, 10)
 
         # Title
-        p.setPen(QColor("#8a9ab0"))
+        p.setPen(QColor("#929292"))
         p.setFont(QFont("Segoe UI", 8, QFont.Medium))
-        p.drawText(30, 22, self.title)
+        p.drawText(30, 22, self.title + " / THERMAL")
 
         # Temperature value
         if self.value is not None:
             p.setPen(QColor("#ffffff"))
             p.setFont(QFont("Segoe UI", 24, QFont.Bold))
             p.drawText(0, 30, w, 40, Qt.AlignHCenter, f"{self.value:.0f}")
-            p.setPen(QColor("#6a7a90"))
+            p.setPen(QColor("#929292"))
             p.setFont(QFont("Segoe UI", 9))
             p.drawText(0, 60, w, 25, Qt.AlignHCenter, "°C")
         else:
-            p.setPen(QColor("#5a6a80"))
+            p.setPen(QColor("#777777"))
             p.setFont(QFont("Segoe UI", 18, QFont.Bold))
             p.drawText(0, 30, w, 40, Qt.AlignHCenter, "—")
-            p.setPen(QColor("#5a6a80"))
+            p.setPen(QColor("#777777"))
             p.setFont(QFont("Segoe UI", 9))
             p.drawText(0, 60, w, 25, Qt.AlignHCenter, "°C")
 
@@ -346,7 +290,7 @@ class ModeButton(QPushButton):
         self.color = color
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(46)
+        self.setMinimumHeight(38)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
         self.updateStyle()
@@ -355,8 +299,7 @@ class ModeButton(QPushButton):
         if self.isChecked():
             self.setStyleSheet(f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                        stop:0 #2d3a4a, stop:1 #1e2a3a);
+                    background: #181818;
                     border: 2px solid {self.color};
                     border-radius: 8px;
                     color: {self.color};
@@ -366,18 +309,16 @@ class ModeButton(QPushButton):
         else:
             self.setStyleSheet(f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                        stop:0 #1a2230, stop:1 #141b26);
-                    border: 2px solid #2a3444;
+                    background: #181818;
+                    border: 2px solid #303030;
                     border-radius: 8px;
-                    color: #8a9ab0;
+                    color: #929292;
                     padding: 8px 16px;
                 }}
                 QPushButton:hover {{
                     border-color: {self.color};
                     color: {self.color};
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                        stop:0 #1f2a3a, stop:1 #182230);
+                    background: #181818;
                 }}
             """)
 
@@ -390,25 +331,19 @@ class Window(QWidget):
         super().__init__()
         self.setWindowTitle("Zen Control")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self.setMinimumSize(460, 620)
-        self.resize(460, 650)
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setMinimumSize(440, 540)
+        self.resize(460, 560)
         self.drag_pos = None
 
-        # Window shadow effect
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(30)
-        shadow.setColor(QColor(0, 0, 0, 180))
-        shadow.setOffset(0, 4)
-        self.setGraphicsEffect(shadow)
+        # Keep painting on the top-level surface crisp on X11 and HiDPI.
 
         self.setStyleSheet("""
-            QWidget { background:transparent; color:#d8dee9; font-family: 'Segoe UI'; }
+            QWidget { background:transparent; color:#dedede; font-family: 'DejaVu Sans'; }
             QLabel { font-size:10pt; }
-            QMenu { background:#1a2230; border:1px solid #2a3444; color:#d8dee9; padding:6px; }
+            QMenu { background:#171717; border:1px solid #303030; color:#d8dee9; padding:6px; }
             QMenu::item { padding: 8px 24px; border-radius: 4px; }
             QMenu::item:selected { background:#2a3a4a; }
-            QMenu::separator { height: 1px; background: #2a3444; margin: 6px 12px; }
+            QMenu::separator { height: 1px; background: #303030; margin: 6px 12px; }
         """)
 
         main_layout = QVBoxLayout(self)
@@ -417,15 +352,15 @@ class Window(QWidget):
 
         # Title bar
         title_bar = QWidget()
-        title_bar.setFixedHeight(52)
+        title_bar.setFixedHeight(44)
         title_bar.setStyleSheet("background:transparent;")
         title_layout = QHBoxLayout(title_bar)
-        title_layout.setContentsMargins(18, 0, 14, 0)
+        title_layout.setContentsMargins(12, 0, 8, 0)
         title_layout.setSpacing(10)
 
         # App icon
         icon_label = QLabel()
-        icon_label.setPixmap(icon("#8be08a").pixmap(30, 30))
+        icon_label.setPixmap(icon(FAN_COLORS["auto"]).pixmap(30, 30))
         icon_label.setFixedSize(30, 30)
         title_layout.addWidget(icon_label)
 
@@ -434,8 +369,8 @@ class Window(QWidget):
         title_stack.setSpacing(0)
         title_label = QLabel("Zen Control")
         title_label.setStyleSheet("font-size:12pt; font-weight:600; color:#e8eef8;")
-        subtitle = QLabel("Thermal control")
-        subtitle.setStyleSheet("font-size:8pt; color:#6f819a;")
+        subtitle = QLabel("Thermal monitor")
+        subtitle.setStyleSheet("font-size:8pt; color:#858585;")
         title_stack.addWidget(title_label)
         title_stack.addWidget(subtitle)
         title_layout.addLayout(title_stack)
@@ -445,7 +380,7 @@ class Window(QWidget):
         self.title_mode = QLabel("AUTO")
         self.title_mode.setStyleSheet("font-size:8pt; font-weight:bold; color:#8be08a; padding: 2px 8px; background:rgba(139,224,138,0.15); border-radius:4px;")
         self.title_mode.setAlignment(Qt.AlignCenter)
-        self.title_mode.setFixedSize(82, 26)
+        self.title_mode.setMinimumSize(88, 26)
         title_layout.addWidget(self.title_mode)
 
         self.btn_close = QPushButton("✕")
@@ -453,7 +388,7 @@ class Window(QWidget):
         self.btn_close.setCursor(Qt.PointingHandCursor)
         self.btn_close.setStyleSheet("""
             QPushButton {
-                background:transparent; border:none; color:#6a7a90;
+                background:transparent; border:none; color:#929292;
                 font-size:12pt; font-weight:bold; border-radius:6px;
             }
             QPushButton:hover {
@@ -467,35 +402,31 @@ class Window(QWidget):
 
         # Content area
         content = QWidget()
-        content.setStyleSheet("""
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                stop:0 #141b26, stop:1 #0e141c);
-            border-radius: 12px;
-        """)
+        content.setObjectName("dashboard")
+        content.setStyleSheet("QWidget#dashboard { background:#101010; border:1px solid #303030; border-radius:8px; }")
         lay = QVBoxLayout(content)
-        lay.setContentsMargins(18, 16, 18, 18)
-        lay.setSpacing(12)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
 
         # Profile status chip
         self.lprof = QLabel("FAN: AUTO")
         self.lprof.setAlignment(Qt.AlignCenter)
         self.lprof.setStyleSheet("""
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                stop:0 #1a2230, stop:1 #141b26);
+            background: #181818;
             border: 2px solid #8be08a;
             border-radius: 14px;
             font-weight:600; font-size:13pt; color:#8be08a;
             padding: 10px;
         """)
-        self.lprof.setFixedHeight(48)
+        self.lprof.setFixedHeight(36)
         lay.addWidget(self.lprof)
 
         # Temperature cards
         cards = QHBoxLayout()
         cards.setSpacing(12)
 
-        self.cpu_card = TempCard("CPU", "C", "#8be08a")
-        self.gpu_card = TempCard("GPU", "G", "#ffd27a")
+        self.cpu_card = TempCard("CPU", "C", FAN_COLORS["auto"])
+        self.gpu_card = TempCard("GPU", "G", FAN_COLORS["quiet"])
 
         cards.addWidget(self.cpu_card)
         cards.addWidget(self.gpu_card)
@@ -517,20 +448,31 @@ class Window(QWidget):
         mode_layout = QHBoxLayout()
         mode_layout.setSpacing(10)
 
-        self.mode_auto = ModeButton("auto", "AUTO", "#8be08a")
-        self.mode_balanced = ModeButton("balanced", "BALANCED", "#ffd27a")
-        self.mode_max = ModeButton("max", "MAX", "#ff2d2d")
+        section = QLabel("FAN MODE")
+        section.setMinimumHeight(22)
+        section.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        section.setStyleSheet("color:#929292; font-size:9pt; letter-spacing:2px; padding-top:4px;")
+        lay.addWidget(section)
+        self.mode_auto = ModeButton("auto", "AUTO", FAN_COLORS["auto"])
+        self.mode_quiet = ModeButton("quiet", "QUIET", FAN_COLORS["quiet"])
+        self.mode_max = ModeButton("max", "MAX", FAN_COLORS["max"])
 
         self.mode_auto.setChecked(True)
 
-        for btn in (self.mode_auto, self.mode_balanced, self.mode_max):
+        for btn in (self.mode_auto, self.mode_quiet, self.mode_max):
             btn.toggled.connect(lambda checked, m=btn.mode: self._on_mode_change(m, checked))
             mode_layout.addWidget(btn)
 
-        self.mode_buttons = {"auto": self.mode_auto, "balanced": self.mode_balanced, "max": self.mode_max}
+        self.mode_buttons = {"auto": self.mode_auto, "quiet": self.mode_quiet, "max": self.mode_max}
         lay.addLayout(mode_layout)
 
         main_layout.addWidget(content, 1)
+        self.refresh({"cpu": None, "gpu": None}, {}, "auto")
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#080808"))
+        p.end()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -553,15 +495,7 @@ class Window(QWidget):
             btn.blockSignals(True)
             btn.setChecked(m == mode)
             btn.blockSignals(False)
-        if mode == "auto":
-            ipc_max(False)
-            ipc_balanced(False)
-        elif mode == "balanced":
-            ipc_max(False)
-            ipc_balanced(True)
-        elif mode == "max":
-            ipc_max(True)
-            ipc_balanced(False)
+        ipc_mode(mode)
 
     def refresh(self, t, f, fan_mode):
         self.cpu_card.setValue(t["cpu"])
@@ -587,22 +521,21 @@ class Window(QWidget):
             btn.setChecked(m == mode)
             btn.blockSignals(False)
 
-        mode_text = {"auto": "FAN: AUTO", "balanced": "FAN: BALANCED", "max": "MAX FAN ON"}[mode]
+        mode_text = {"auto": "Automatic cooling", "quiet": "Quiet cooling", "max": "Maximum cooling"}[mode]
         color = FAN_COLORS[mode]
         self.lprof.setText(mode_text)
         self.lprof.setStyleSheet(f"""
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                stop:0 #1a2230, stop:1 #141b26);
-            border: 2px solid {color};
-            border-radius: 14px;
-            font-weight:600; font-size:13pt; color:{color};
-            padding: 10px;
+            background: #181818;
+            border: 1px solid {color};
+            border-radius: 4px;
+            font-weight:600; font-size:11pt; color:{color};
+            padding: 6px;
         """)
 
         self.title_mode.setText(mode.upper())
         self.title_mode.setStyleSheet(f"""
             font-size:8pt; font-weight:bold; color:{color};
-            padding: 2px 8px; background:rgba({int(color[1:3],16)},{int(color[3:5],16)},{int(color[5:7],16)},0.15);
+            padding: 2px 8px; background:#191919; border:1px solid {color};
             border-radius:4px;
         """)
 
@@ -618,8 +551,12 @@ def banner(t, f, mode):
 
 def main():
     headless = "--headless" in sys.argv
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     app = QApplication(sys.argv)
-    app.setFont(QFont("Segoe UI", 9))
+    app.setFont(QFont("DejaVu Sans", 9))
+    app.setWindowIcon(icon(FAN_COLORS["auto"]))
+    app.setQuitOnLastWindowClosed(False)
     if headless:
         app.setQuitOnLastWindowClosed(False)
     win = Window()
@@ -632,6 +569,7 @@ def main():
         tray.show()
 
     menu = QMenu()
+    menu.setStyleSheet(MENU_STYLE)
     mode_group = QActionGroup(menu)
     mode_group.setExclusive(True)
 
@@ -648,12 +586,12 @@ def main():
     auto_action.triggered.connect(lambda _: set_fan_mode("auto"))
     menu.addAction(auto_action)
 
-    balanced_action = QAction("Balanced", menu)
-    balanced_action.setCheckable(True)
-    balanced_action.setIcon(icon(FAN_COLORS["balanced"], 32))
-    mode_group.addAction(balanced_action)
-    balanced_action.triggered.connect(lambda _: set_fan_mode("balanced"))
-    menu.addAction(balanced_action)
+    quiet_action = QAction("Quiet", menu)
+    quiet_action.setCheckable(True)
+    quiet_action.setIcon(icon(FAN_COLORS["quiet"], 32))
+    mode_group.addAction(quiet_action)
+    quiet_action.triggered.connect(lambda _: set_fan_mode("quiet"))
+    menu.addAction(quiet_action)
 
     max_action = QAction("Max", menu)
     max_action.setCheckable(True)
@@ -664,7 +602,7 @@ def main():
 
     menu.addSeparator()
     show = QAction("Open Zen Control", menu)
-    show.setIcon(icon("#8be08a", 32))
+    show.setIcon(icon(FAN_COLORS["auto"], 32))
     show.triggered.connect(lambda: (win.show(), win.raise_()))
     menu.addAction(show)
     exit_ = QAction("Exit", menu)
@@ -672,16 +610,18 @@ def main():
     menu.addAction(exit_)
 
     tray.setContextMenu(menu)
+    tray.activated.connect(lambda reason: (win.show(), win.raise_(), win.activateWindow())
+                           if reason == QSystemTrayIcon.Trigger else None)
 
     def set_fan_mode(mode):
         auto_action.blockSignals(True)
-        balanced_action.blockSignals(True)
+        quiet_action.blockSignals(True)
         max_action.blockSignals(True)
         auto_action.setChecked(mode == "auto")
-        balanced_action.setChecked(mode == "balanced")
+        quiet_action.setChecked(mode == "quiet")
         max_action.setChecked(mode == "max")
         auto_action.blockSignals(False)
-        balanced_action.blockSignals(False)
+        quiet_action.blockSignals(False)
         max_action.blockSignals(False)
 
         for m, btn in win.mode_buttons.items():
@@ -689,37 +629,29 @@ def main():
             btn.setChecked(m == mode)
             btn.blockSignals(False)
 
-        if mode == "auto":
-            ipc_max(False)
-            ipc_balanced(False)
-        elif mode == "balanced":
-            ipc_max(False)
-            ipc_balanced(True)
-        elif mode == "max":
-            ipc_max(True)
-            ipc_balanced(False)
+        ipc_mode(mode)
 
     def poll():
         t = temps()
         f = fans()
         state = ipc("status")
         max_on = bool(state.get("max", False))
-        balanced_on = bool(state.get("balanced", False))
+        quiet_on = bool(state.get("quiet", False))
         if max_on:
             mode = "max"
-        elif balanced_on:
-            mode = "balanced"
+        elif quiet_on:
+            mode = "quiet"
         else:
             mode = "auto"
         win.refresh(t, f, mode)
         auto_action.blockSignals(True)
-        balanced_action.blockSignals(True)
+        quiet_action.blockSignals(True)
         max_action.blockSignals(True)
         auto_action.setChecked(mode == "auto")
-        balanced_action.setChecked(mode == "balanced")
+        quiet_action.setChecked(mode == "quiet")
         max_action.setChecked(mode == "max")
         auto_action.blockSignals(False)
-        balanced_action.blockSignals(False)
+        quiet_action.blockSignals(False)
         max_action.blockSignals(False)
         tray.setToolTip(banner(t, f, mode))
         tray.setIcon(icon(FAN_COLORS[mode]))

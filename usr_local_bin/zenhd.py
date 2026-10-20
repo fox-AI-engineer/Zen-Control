@@ -24,6 +24,9 @@ WATCH_CPU = 95.0
 WATCH_GPU = 90.0
 MAXF = "/run/zencontrol/maxfan.flag"
 BALANCEDF = "/run/zencontrol/balancedfan.flag"
+QUIETF = "/run/zencontrol/quietfan.flag"
+QUIET_CURVE = {"cpu": [[45, 20], [60, 25], [70, 38], [80, 65], [90, 100]],
+               "gpu": [[45, 20], [55, 25], [65, 38], [75, 65], [85, 100]]}
 WATCH_N = 12
 WATCH_DUTY = 12.0
 RESTORE = 12.0
@@ -150,6 +153,7 @@ class Governor:
         self.t_last = 0.0
         self.t_watch = None
         self.forced = False
+        self.quiet_duty = 0.0
     def cpu_temp(self):
         return best_temp(hwmon("coretemp")) or best_temp(hwmon("k10temp"))
     def gpu_temp(self):
@@ -169,7 +173,7 @@ class Governor:
         hot = (cpu is not None and cpu >= WATCH_CPU) or (gpu is not None and gpu >= WATCH_GPU)
 
         max_on = os.path.exists(MAXF)
-        balanced_on = os.path.exists(BALANCEDF)
+        quiet_on = os.path.exists(QUIETF)
 
         if max_on:
             self.t_watch = None
@@ -178,30 +182,29 @@ class Governor:
             self._set_pwm_both(255)
             return
 
-        if balanced_on:
-            self.t_watch = None
-            self.forced = False
-            set_profile("balanced")
-            self._set_pwm_balanced()
-            return
-
         if hot and not self.forced:
             if self.t_watch is None:
                 self.t_watch = now
-            if now - self.t_watch >= WATCH_DUTY:
+            if quiet_on or now - self.t_watch >= WATCH_DUTY:
                 self.forced = True
                 logging.warning("watchdog: forcing performance")
                 set_profile("performance")
                 self._set_pwm_both(255)
+        if not hot:
+            self.t_watch = None
         if self.forced and not hot:
             self.forced = False
             self.t_watch = None
             self.prev_duty = 0.0
             self.t_last = now
-            self.set(now, 0.0)
             set_profile("balanced")
         if self.forced:
             return
+        if quiet_on:
+            set_profile("quiet")
+            self._set_pwm_quiet(cpu, gpu)
+            return
+        self.quiet_duty = 0.0
         if now - self.t_last < RATE_WIN:
             return
         nd = max(d, self.prev_duty - RATE_MAX)
@@ -244,17 +247,15 @@ class Governor:
                 wr(str(enable_path), "1")
                 wr(str(pwm_path), str(value))
 
-    def _set_pwm_balanced(self):
-        if not self.acer:
-            return
-        balanced_curves = self.curves.get("balanced", {}) or {}
-        cpu = self.cpu_temp()
-        gpu = self.gpu_temp()
-        cc = Curve(balanced_curves.get("cpu", []))
-        gc = Curve(balanced_curves.get("gpu", []))
-        duty = max(cc.at(cpu or 0), gc.at(gpu or 0))
-        value = int(duty * 255 / 100)
-        self._set_pwm_both(value)
+    def _set_pwm_quiet(self, cpu, gpu):
+        # Missing CPU telemetry must never be interpreted as an idle machine.
+        curve = self.curves.get("quiet", QUIET_CURVE)
+        requested = 100.0 if cpu is None else max(
+            Curve(curve.get("cpu", QUIET_CURVE["cpu"])).at(cpu),
+            Curve(curve.get("gpu", QUIET_CURVE["gpu"])).at(gpu or 0), 20.0)
+        # Increase immediately; reduce slowly to avoid audible speed hunting.
+        self.quiet_duty = min(100.0, max(requested, self.quiet_duty - 3.0))
+        self._set_pwm_both(round(self.quiet_duty * 255 / 100))
 def restore():
     set_profile("balanced")
     logging.info("restored balanced")
@@ -274,7 +275,16 @@ def serve(sock):
             q = json.loads(b)
         except Exception:
             q = {}
-        out = {"v": V, "profile": profile(), "choices": choices(), "max": os.path.exists(MAXF), "balanced": os.path.exists(BALANCEDF)}
+        out = {"v": V, "profile": profile(), "choices": choices(), "max": os.path.exists(MAXF), "quiet": os.path.exists(QUIETF)}
+        if q.get("cmd") == "mode" and q.get("mode") in ("auto", "quiet", "max"):
+            try:
+                mode = q["mode"]
+                set_flag(MAXF, mode == "max")
+                set_flag(QUIETF, mode == "quiet")
+                set_flag(BALANCEDF, False)
+                out.update(ok=True, max=mode == "max", quiet=mode == "quiet")
+            except OSError as error:
+                out.update(ok=False, error=str(error))
         if q.get("cmd") == "status":
             out["ok"] = True
         if q.get("cmd") == "set" and q.get("profile") in choices():
@@ -285,12 +295,13 @@ def serve(sock):
                 out["max"] = os.path.exists(MAXF)
             except OSError:
                 out["max"] = False
-        if q.get("cmd") == "balanced":
+        if q.get("cmd") in ("quiet", "balanced"):
             try:
-                set_flag(BALANCEDF, bool(q.get("on")))
-                out["balanced"] = os.path.exists(BALANCEDF)
+                set_flag(QUIETF, bool(q.get("on")))
+                out["quiet"] = os.path.exists(QUIETF)
+                out["balanced"] = out["quiet"]
             except OSError:
-                out["balanced"] = False
+                out["quiet"] = False
         conn.sendall(json.dumps(out).encode())
 def main():
     ap = argparse.ArgumentParser()
@@ -308,6 +319,9 @@ def main():
             pass
     try:
         prepare_runtime()
+        if os.path.exists(BALANCEDF):
+            set_flag(QUIETF, True)
+            set_flag(BALANCEDF, False)
         Path(PIDF).write_text(str(os.getpid()))
         try:
             os.unlink(SOCK)
@@ -333,8 +347,7 @@ def main():
                                       "gpu": [[40, 45], [60, 80], [78, 100]]},
               "performance": {"cpu": [[40, 60], [60, 90], [72, 100]],
                               "gpu": [[40, 60], [60, 90], [72, 100]]},
-              "quiet": {"cpu": [[50, 15], [65, 40], [80, 75], [90, 100]],
-                        "gpu": [[50, 20], [65, 45], [80, 80], [90, 100]]},
+              "quiet": QUIET_CURVE,
               "low-power": {"cpu": [[55, 10], [70, 35], [85, 70], [95, 100]],
                             "gpu": [[55, 15], [70, 40], [85, 75], [95, 100]]}}
     try:
