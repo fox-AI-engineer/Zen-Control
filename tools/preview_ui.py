@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "usr_local_bin"))
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication, QAction, QMenu
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QApplication, QMenu
 from zenctl import Window, FAN_COLORS, MENU_STYLE, icon
 
 
@@ -19,7 +19,6 @@ def main():
     parser.add_argument("--width", type=int, default=460)
     parser.add_argument("--height", type=int, default=560)
     args = parser.parse_args()
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
     app = QApplication([])
     window = Window()
     window.resize(args.width, args.height)

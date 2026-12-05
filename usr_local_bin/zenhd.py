@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # zenhd.py - Zen Control cooling governor daemon (Phase 2, NitroSense-style replica).
 # Reads hwmon temps + fans (acer + coretemp/k10temp + nvidia-smi), maps temp -> duty
-# with intra + inter hysteresis and rate limiting, actuates platform_profile when the
-# kernel exposes it (this board: predator_v4 present) else attempts pwm1/2, watchdog
-# forces performance above ceiling, auto-restores balanced on exit/crash, unix-socket
-# JSON IPC for the Zen Control tray.
+# with intra + inter hysteresis and rate limiting, actuates platform_profile and the
+# linuwu_sense fan_speed ("cpu,gpu" percent, 0,0 = firmware auto), watchdog forces
+# performance above ceiling, restores balanced + firmware auto fans on exit, unix-socket
+# JSON IPC for the Zen Control tray. Logs go to stderr (systemd journal).
 import atexit, argparse, grp, json, logging, os, signal, socket, sys, threading, time, yaml
 from pathlib import Path
 V = "0.1.0"
@@ -12,7 +12,7 @@ RUN = "/run/zencontrol"
 SOCK = RUN + "/zen.sock"
 PIDF = RUN + "/zenhd.pid"
 CONF = "/etc/zencontrol/zen_curves.yaml"
-LOGF = "/var/log/zencontrol/zenhd.log"
+FAN = "/sys/devices/platform/acer-wmi/nitro_sense/fan_speed"   # linuwu_sense
 PP = "/sys/firmware/acpi/platform_profile"
 PPC = "/sys/firmware/acpi/platform_profile_choices"
 PROFS = ["low-power", "quiet", "balanced", "balanced-performance", "performance"]
@@ -32,9 +32,7 @@ WATCH_DUTY = 12.0
 RESTORE = 12.0
 SAMPLE = 1.0
 def log_setup():
-    os.makedirs("/var/log/zencontrol", exist_ok=True)
-    logging.basicConfig(filename=LOGF, level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 def rd(p):
     try:
         return Path(p).read_text().strip()
@@ -120,10 +118,27 @@ def profile():
 def choices():
     c = rd(PPC)
     return c.split() if c else list(PROFS)
+_fan_last = None          # last fan_speed written (None = unknown)
 def set_profile(p):
-    if p in choices():
-        return wr(PP, p)
-    return False
+    """Write only on change: linuwu_sense resets fans to auto on quiet/low-power."""
+    global _fan_last
+    if p not in choices():
+        return False
+    if p == profile():
+        return True
+    ok = wr(PP, p)
+    if ok:
+        _fan_last = None
+    return ok
+def set_fans(cpu, gpu):
+    """fan_speed in percent (0-100 each); 0,0 hands control back to the firmware."""
+    global _fan_last
+    v = f"{int(max(0, min(100, cpu)))},{int(max(0, min(100, gpu)))}"
+    if v == _fan_last:
+        return True
+    ok = wr(FAN, v)
+    _fan_last = v if ok else None
+    return ok
 DUTIES = [("low-power", ["balanced", "quiet"]), ("quiet", ["quiet", "balanced"]),
           ("balanced", ["balanced"]), ("balanced-performance", ["balanced-performance"]),
           ("performance", ["performance"])]
@@ -145,9 +160,9 @@ class Curve:
                 return y0 + (t - x0) * (y1 - y0) / (x1 - x0)
         return p[-1][1]
 class Governor:
-    def __init__(self, curves, acer):
+    def __init__(self, curves, fan):
         self.curves = curves
-        self.acer = acer
+        self.fan = fan            # True if linuwu_sense fan_speed is present
         self.cur = "balanced"
         self.prev_duty = 0.0
         self.t_last = 0.0
@@ -179,7 +194,7 @@ class Governor:
             self.t_watch = None
             self.forced = False
             set_profile("performance")
-            self._set_pwm_both(255)
+            self._set_fans(100)
             return
 
         if hot and not self.forced:
@@ -189,7 +204,7 @@ class Governor:
                 self.forced = True
                 logging.warning("watchdog: forcing performance")
                 set_profile("performance")
-                self._set_pwm_both(255)
+                self._set_fans(100)
         if not hot:
             self.t_watch = None
         if self.forced and not hot:
@@ -228,24 +243,11 @@ class Governor:
                 self.cur = target
                 self.t_last = now
                 logging.info("profile %s duty %d", target, thr)
-        if self.acer:
-            value = int(thr * 255 / 100)
-            for pwm_name in ("pwm1", "pwm2"):
-                pwm_path = self.acer / pwm_name
-                enable_path = self.acer / (pwm_name + "_enable")
-                if pwm_path.exists() and enable_path.exists():
-                    wr(str(enable_path), "1")
-                    wr(str(pwm_path), str(value))
+        self._set_fans(thr)
 
-    def _set_pwm_both(self, value):
-        if not self.acer:
-            return
-        for pwm_name in ("pwm1", "pwm2"):
-            pwm_path = self.acer / pwm_name
-            enable_path = self.acer / (pwm_name + "_enable")
-            if pwm_path.exists() and enable_path.exists():
-                wr(str(enable_path), "1")
-                wr(str(pwm_path), str(value))
+    def _set_fans(self, pct):
+        if self.fan:
+            set_fans(pct, pct)
 
     def _set_pwm_quiet(self, cpu, gpu):
         # Missing CPU telemetry must never be interpreted as an idle machine.
@@ -255,10 +257,11 @@ class Governor:
             Curve(curve.get("gpu", QUIET_CURVE["gpu"])).at(gpu or 0), 20.0)
         # Increase immediately; reduce slowly to avoid audible speed hunting.
         self.quiet_duty = min(100.0, max(requested, self.quiet_duty - 3.0))
-        self._set_pwm_both(round(self.quiet_duty * 255 / 100))
+        self._set_fans(round(self.quiet_duty))
 def restore():
     set_profile("balanced")
-    logging.info("restored balanced")
+    set_fans(0, 0)
+    logging.info("restored balanced, fans to firmware auto")
 
 def cleanup_runtime():
     restore()
@@ -308,7 +311,7 @@ def main():
     ap.add_argument("--foreground", action="store_true")
     a = ap.parse_args()
     log_setup()
-    acer = hwmon("acer")
+    fan = os.path.exists(FAN)
     if not a.foreground:
         try:
             pf = os.fork()
@@ -356,7 +359,7 @@ def main():
             curves = yc.get("profiles") or yc.get("curves")
     except Exception:
         pass
-    gov = Governor(curves, acer)
+    gov = Governor(curves, fan)
     stop = threading.Event()
     def loop():
         while not stop.is_set():

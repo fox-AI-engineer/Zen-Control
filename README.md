@@ -1,6 +1,12 @@
+> **Linuwu-Sense fork.** This copy drives the fans through the `linuwu_sense` kernel
+> module (`/sys/devices/platform/acer-wmi/nitro_sense/fan_speed`, `"cpu,gpu"` percent,
+> `0,0` = firmware auto) instead of stock `acer_wmi` PWM. No modprobe options are
+> installed. On exit the daemon restores `balanced` and hands the fans back to the
+> firmware. Logs go to the systemd journal (`journalctl -u zenhd`).
+
 # Zen Control
 
-Zen Control is a Linux cooling controller and NitroSense-style tray interface for Acer Nitro laptops. It provides a privileged system daemon for thermal/fan control and a normal-user PyQt5 tray application for monitoring and mode changes.
+Zen Control is a Linux cooling controller and NitroSense-style tray interface for Acer Nitro laptops. It provides a privileged system daemon for thermal/fan control and a normal-user PySide6 tray application for monitoring and mode changes.
 
 The current target machine is:
 
@@ -90,7 +96,7 @@ The installer creates timestamped backups under `/var/backups/zencontrol/` befor
 ## Repository layout
 
 ```text
-usr_local_bin/       Daemon and PyQt5 tray application
+usr_local_bin/       Daemon and PySide6 tray application
 usr_local_lib/       Python package namespace
 etc/                 Curves, systemd unit, modprobe config, desktop entry
 kernel/              Optional acer-wmi source patch

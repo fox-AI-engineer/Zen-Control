@@ -2,9 +2,10 @@
 # zenctl.py - Zen Control tray + window (NitroSense-style). Fan: Auto / Quiet / Max + speedometer.
 import json, os, socket, sys, math
 from pathlib import Path
-from PyQt5.QtCore import Qt, QRectF, QTimer, pyqtProperty
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QFont, QBrush, QLinearGradient
-from PyQt5.QtWidgets import (QAction, QActionGroup, QApplication, QLabel, QMenu,
+from PySide6.QtCore import Qt, QRectF, QTimer, Property
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon, QPainter, QPainterPath, QPen,
+                           QPixmap, QFont, QBrush, QLinearGradient)
+from PySide6.QtWidgets import (QApplication, QLabel, QMenu,
                              QPushButton, QHBoxLayout, QSizePolicy, QSystemTrayIcon,
                              QVBoxLayout, QWidget)
 
@@ -16,7 +17,7 @@ STATE = "/run/zencontrol/state.json"
 FAN_COLORS = {"auto": "#a4c6bd", "quiet": "#a6b4c5", "max": "#dc8c8c", "off": "#73869c"}
 MODE_COLORS = FAN_COLORS
 MENU_STYLE = """
-    QMenu { background:#111111; color:#dedede; border:1px solid #383838;
+    QMenu { background:#1a1a1a; color:#dedede; border:1px solid #383838;
             padding:8px; font-family:'DejaVu Sans'; font-size:10pt; }
     QMenu::item { padding:10px 30px; border-radius:4px; }
     QMenu::item:selected { background:#242424; color:#a4c6bd; }
@@ -157,7 +158,7 @@ class Speedometer(QWidget):
         self.setMinimumSize(176, 202)
         self.setStyleSheet("background:transparent;")
 
-    @pyqtProperty(float)
+    @Property(float)
     def animatedValue(self):
         return self._animated_value
 
@@ -181,7 +182,7 @@ class Speedometer(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
         accent = speed_color(self.value, self.max_rpm)
-        p.setBrush(QColor("#141414"))
+        p.setBrush(QColor("#1a1a1a"))
         p.setPen(QPen(QColor("#303030"), 1))
         p.drawRoundedRect(1, 1, w - 2, h - 2, 8, 8)
         p.setPen(accent)
@@ -226,7 +227,7 @@ class TempCard(QWidget):
         self.setFixedHeight(92)
         self.setStyleSheet("""
             TempCard {
-                background: #181818;
+                background: #1a1a1a;
                 border: 1px solid #303030;
                 border-radius: 12px;
             }
@@ -243,8 +244,8 @@ class TempCard(QWidget):
 
         # Background
         bg_gradient = QLinearGradient(0, 0, 0, h)
-        bg_gradient.setColorAt(0, QColor("#141414"))
-        bg_gradient.setColorAt(1, QColor("#141414"))
+        bg_gradient.setColorAt(0, QColor("#1a1a1a"))
+        bg_gradient.setColorAt(1, QColor("#1a1a1a"))
         p.setBrush(QBrush(bg_gradient))
         p.setPen(QPen(QColor("#303030"), 1))
         p.drawRoundedRect(1, 1, w - 2, h - 2, 11, 11)
@@ -299,7 +300,7 @@ class ModeButton(QPushButton):
         if self.isChecked():
             self.setStyleSheet(f"""
                 QPushButton {{
-                    background: #181818;
+                    background: #1a1a1a;
                     border: 2px solid {self.color};
                     border-radius: 8px;
                     color: {self.color};
@@ -309,7 +310,7 @@ class ModeButton(QPushButton):
         else:
             self.setStyleSheet(f"""
                 QPushButton {{
-                    background: #181818;
+                    background: #1a1a1a;
                     border: 2px solid #303030;
                     border-radius: 8px;
                     color: #929292;
@@ -318,7 +319,7 @@ class ModeButton(QPushButton):
                 QPushButton:hover {{
                     border-color: {self.color};
                     color: {self.color};
-                    background: #181818;
+                    background: #1a1a1a;
                 }}
             """)
 
@@ -340,7 +341,7 @@ class Window(QWidget):
         self.setStyleSheet("""
             QWidget { background:transparent; color:#dedede; font-family: 'DejaVu Sans'; }
             QLabel { font-size:10pt; }
-            QMenu { background:#171717; border:1px solid #303030; color:#d8dee9; padding:6px; }
+            QMenu { background:#1a1a1a; border:1px solid #303030; color:#d8dee9; padding:6px; }
             QMenu::item { padding: 8px 24px; border-radius: 4px; }
             QMenu::item:selected { background:#2a3a4a; }
             QMenu::separator { height: 1px; background: #303030; margin: 6px 12px; }
@@ -403,7 +404,7 @@ class Window(QWidget):
         # Content area
         content = QWidget()
         content.setObjectName("dashboard")
-        content.setStyleSheet("QWidget#dashboard { background:#101010; border:1px solid #303030; border-radius:8px; }")
+        content.setStyleSheet("QWidget#dashboard { background:#1a1a1a; border:1px solid #303030; border-radius:8px; }")
         lay = QVBoxLayout(content)
         lay.setContentsMargins(12, 12, 12, 12)
         lay.setSpacing(8)
@@ -412,7 +413,7 @@ class Window(QWidget):
         self.lprof = QLabel("FAN: AUTO")
         self.lprof.setAlignment(Qt.AlignCenter)
         self.lprof.setStyleSheet("""
-            background: #181818;
+            background: #1a1a1a;
             border: 2px solid #8be08a;
             border-radius: 14px;
             font-weight:600; font-size:13pt; color:#8be08a;
@@ -471,17 +472,17 @@ class Window(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#080808"))
+        p.fillRect(self.rect(), QColor("#1a1a1a"))
         p.end()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self.drag_pos = event.globalPos() - self.frameGeometry().topLeft()
+            self.drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
 
     def mouseMoveEvent(self, event):
         if event.buttons() == Qt.LeftButton and self.drag_pos:
-            self.move(event.globalPos() - self.drag_pos)
+            self.move(event.globalPosition().toPoint() - self.drag_pos)
             event.accept()
 
     def mouseReleaseEvent(self, event):
@@ -525,7 +526,7 @@ class Window(QWidget):
         color = FAN_COLORS[mode]
         self.lprof.setText(mode_text)
         self.lprof.setStyleSheet(f"""
-            background: #181818;
+            background: #1a1a1a;
             border: 1px solid {color};
             border-radius: 4px;
             font-weight:600; font-size:11pt; color:{color};
@@ -551,8 +552,6 @@ def banner(t, f, mode):
 
 def main():
     headless = "--headless" in sys.argv
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     app = QApplication(sys.argv)
     app.setFont(QFont("DejaVu Sans", 9))
     app.setWindowIcon(icon(FAN_COLORS["auto"]))
@@ -663,7 +662,7 @@ def main():
 
     if headless:
         QTimer.singleShot(900, app.quit)
-    return app.exec_()
+    return app.exec()
 
 if __name__ == "__main__":
     sys.exit(main())
